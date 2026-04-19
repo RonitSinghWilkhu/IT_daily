@@ -10,6 +10,16 @@ logger = logging.getLogger(__name__)
 class ExcelProcessor:
     
     @staticmethod
+    def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Normalize column names to lowercase for case-insensitive matching
+        """
+        column_mapping = {col: col.strip().lower() for col in df.columns}
+        df = df.rename(columns=column_mapping)
+        logger.info(f" Normalized columns: {df.columns.tolist()}")
+        return df
+    
+    @staticmethod
     def read_excel_file(file_content: bytes, filename: str) -> pd.DataFrame:
         """
         Read Excel/CSV file and return DataFrame
@@ -23,50 +33,58 @@ class ExcelProcessor:
             else:  # .xlsx
                 df = pd.read_excel(BytesIO(file_content), engine='openpyxl')
             
-            logger.info(f"✅ Successfully read file: {filename}")
-            logger.info(f"📊 Shape: {df.shape} (rows, columns)")
+            # Normalize column names to lowercase
+            df = ExcelProcessor.normalize_columns(df)
+            
+            logger.info(f" Successfully read file: {filename}")
+            logger.info(f" Shape: {df.shape} (rows, columns)")
             
             return df
         except Exception as e:
-            logger.error(f"❌ Error reading file: {str(e)}")
+            logger.error(f" Error reading file: {str(e)}")
             raise ValueError(f"Could not read file: {str(e)}")
 
     @staticmethod
-    def parse_date(date_value, date_format: str = "%d/%m/%Y") -> Optional[str]:
-        """Parse date to standard format (DD/MM/YYYY)"""
-        if pd.isna(date_value) or date_value == '' or date_value is None:
+    def parse_datetime(datetime_value) -> Optional[str]:
+        """Parse datetime to format (MM/DD/YY HH:MM)"""
+        if pd.isna(datetime_value) or datetime_value == '' or datetime_value is None:
             return None
         
         try:
             # If already datetime object
-            if isinstance(date_value, datetime):
-                return date_value.strftime(date_format)
+            if isinstance(datetime_value, datetime):
+                return datetime_value.strftime("%m/%d/%y %H:%M")
             
             # If pandas Timestamp
-            if isinstance(date_value, pd.Timestamp):
-                return date_value.strftime(date_format)
+            if isinstance(datetime_value, pd.Timestamp):
+                return datetime_value.strftime("%m/%d/%y %H:%M")
             
             # If string, try to parse
-            if isinstance(date_value, str):
+            if isinstance(datetime_value, str):
                 # Try common formats
-                for fmt in ["%d/%m/%Y", "%m/%d/%Y", "%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d"]:
+                for fmt in [
+                    "%m/%d/%y %H:%M", "%d/%m/%y %H:%M", 
+                    "%m/%d/%Y %H:%M", "%d/%m/%Y %H:%M",
+                    "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+                    "%m/%d/%y %H:%M:%S", "%d/%m/%y %H:%M:%S"
+                ]:
                     try:
-                        parsed = datetime.strptime(date_value.strip(), fmt)
-                        return parsed.strftime(date_format)
+                        parsed = datetime.strptime(datetime_value.strip(), fmt)
+                        return parsed.strftime("%m/%d/%y %H:%M")
                     except:
                         continue
             
             # If number (Excel serial date)
-            if isinstance(date_value, (int, float)):
+            if isinstance(datetime_value, (int, float)):
                 base_date = datetime(1899, 12, 30)
-                delta = pd.Timedelta(days=date_value)
+                delta = pd.Timedelta(days=datetime_value)
                 result = base_date + delta
-                return result.strftime(date_format)
+                return result.strftime("%m/%d/%y %H:%M")
             
-            return str(date_value)  # Fallback
+            return str(datetime_value)  # Fallback
         except Exception as e:
-            logger.warning(f"⚠️ Could not parse date: {date_value} - {str(e)}")
-            return str(date_value) if date_value else None
+            logger.warning(f"⚠️ Could not parse datetime: {datetime_value} - {str(e)}")
+            return str(datetime_value) if datetime_value else None
 
     @staticmethod
     def clean_and_validate(df: pd.DataFrame) -> Tuple[List[Dict], int]:
@@ -78,9 +96,9 @@ class ExcelProcessor:
         records_with_missing = 0
         upload_batch_id = datetime.utcnow().strftime("%Y%m%d%H%M%S")
         
-        # Get all column names from the dataframe
+        # Get all column names from the dataframe (already normalized to lowercase)
         columns = df.columns.tolist()
-        logger.info(f"📋 Processing columns: {columns}")
+        logger.info(f" Processing columns: {columns}")
         
         for idx, row in df.iterrows():
             record_data = {}
@@ -95,13 +113,13 @@ class ExcelProcessor:
                     missing_fields.append(col)
                     record_data[col] = None
                 else:
-                    # Special handling for date columns
-                    if 'date' in col.lower():
-                        record_data[col] = ExcelProcessor.parse_date(value)
+                    # Special handling for datetime columns (MM/DD/YY hh:mm)
+                    if 'hh:mm' in col:
+                        record_data[col] = ExcelProcessor.parse_datetime(value)
                     else:
                         # Convert to native Python types
                         if isinstance(value, (pd.Timestamp, datetime)):
-                            record_data[col] = value.strftime("%d/%m/%Y")
+                            record_data[col] = ExcelProcessor.parse_datetime(value)
                         elif isinstance(value, (int, float)):
                             record_data[col] = float(value) if pd.notna(value) else None
                         else:
@@ -113,7 +131,7 @@ class ExcelProcessor:
             
             # Find incident ID column (flexible naming)
             incident_id_col = next(
-                (col for col in columns if 'incident' in col.lower() and 'id' in col.lower()), 
+                (col for col in columns if 'incident' in col and 'number' in col), 
                 columns[0]
             )
             incident_id = str(record_data.get(incident_id_col, f"INC_{idx}"))
@@ -127,8 +145,8 @@ class ExcelProcessor:
                 "updated_at": datetime.utcnow()
             })
         
-        logger.info(f"✅ Cleaned {len(cleaned_records)} records")
-        logger.info(f"⚠️ {records_with_missing} records have missing data")
+        logger.info(f" Cleaned {len(cleaned_records)} records")
+        logger.info(f" {records_with_missing} records have missing data")
         
         return cleaned_records, records_with_missing
 

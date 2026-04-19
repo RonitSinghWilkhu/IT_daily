@@ -1,98 +1,100 @@
 {
-  "it_daily_report": {
-    "report_name": "IT Daily Report",
+  "it_daily_closed": {
+    "report_name": "IT Daily Closed",
+    "filter_type": "closed",
+    "date_field": "hpsm end time  (mm/dd/yy hh:mm)",
     "columns": [
-      {
-        "report_column": "Ticket No",
-        "source_column": "Incident ID",
-        "formula": null
-      },
-      {
-        "report_column": "Issue Description",
-        "source_column": "Title",
-        "formula": null
-      },
-      {
-        "report_column": "Priority Level",
-        "source_column": "Priority",
-        "formula": null
-      },
-      {
-        "report_column": "Current Status",
-        "source_column": "Status",
-        "formula": null
-      },
-      {
-        "report_column": "Assigned Team",
-        "source_column": "Team",
-        "formula": null
-      },
-      {
-        "report_column": "Raised On",
-        "source_column": "Created Date",
-        "formula": null
-      },
-      {
-        "report_column": "Resolved On",
-        "source_column": "Resolved Date",
-        "formula": null
-      },
-      {
-        "report_column": "Category",
-        "source_column": "Category",
-        "formula": null
-      },
-      {
-        "report_column": "SLA Status",
-        "source_column": null,
-        "formula": null
-      }
+      {"report_column": "TT", "source_column": "incident number", "formula": null},
+      {"report_column": "Start (date & time)", "source_column": "hpsm open time  (mm/dd/yy hh:mm)", "formula": null},
+      {"report_column": "End (date & time)", "source_column": "hpsm end time  (mm/dd/yy hh:mm)", "formula": null},
+      {"report_column": "Outage Start Time (hh:mm)", "source_column": "outage start time  (hh:mm)", "formula": null},
+      {"report_column": "Outage End Time (hh:mm)", "source_column": "outage end time  (hh:mm)", "formula": null},
+      {"report_column": "Duration", "source_column": "outage start time  (hh:mm)", "formula": "calculate_duration"},
+      {"report_column": "Issue description", "source_column": "issue description", "formula": null},
+      {"report_column": "Application/Service/device", "source_column": "application", "formula": null},
+      {"report_column": "Business impact", "source_column": "business impact", "formula": null},
+      {"report_column": "Priority", "source_column": "final priority", "formula": null},
+      {"report_column": "Root cause", "source_column": "root cause", "formula": null},
+      {"report_column": "Resolution/Status", "source_column": "resolution", "formula": null},
+      {"report_column": "Impact Due to CR", "source_column": "cr number", "formula": "cr_impact"},
+      {"report_column": "CR#", "source_column": "cr number", "formula": "cr_number_logic"},
+      {"report_column": "RCA required Y/N", "source_column": "cr number", "formula": "rca_required"},
+      {"report_column": "complaint/Customer Complaint", "source_column": "no of users impacted", "formula": null},
+      {"report_column": "No of SD/Interactions", "source_column": null, "formula": "na_value"},
+      {"report_column": "Reported by", "source_column": "reported by", "formula": null},
+      {"report_column": "Alarm received(Yes/No)", "source_column": "alert (yes/ no/ na) initial status", "formula": "alarm_yes_no"},
+      {"report_column": "Alarm received time", "source_column": "alert received time", "formula": "alarm_time_logic"},
+      {"report_column": "Acknowledge time by service owner", "source_column": "acknowledge time by service owner", "formula": "ack_time_logic"},
+      {"report_column": "HPSM Status", "source_column": null, "formula": null}
     ]
   },
-  
+  "it_daily_open": {
+    "report_name": "IT Daily Open Raw",
+    "filter_type": "open_as_of_date",
+    "date_field": "hpsm open time  (mm/dd/yy hh:mm)",
+    "columns": [
+      {"report_column": "TT", "source_column": "incident number", "formula": null},
+      {"report_column": "Start (date & time)", "source_column": "hpsm open time  (mm/dd/yy hh:mm)", "formula": null},
+      {"report_column": "Outage duration (HH:MM)", "source_column": null, "formula": "open_status"},
+      {"report_column": "Issue description", "source_column": "issue description", "formula": null},
+      {"report_column": "Application/Service/device", "source_column": "application", "formula": null},
+      {"report_column": "Service Affected", "source_column": "services affected", "formula": null},
+      {"report_column": "Priority", "source_column": "final priority", "formula": null},
+      {"report_column": "Ageing of TT (days)", "source_column": "hpsm open time  (mm/dd/yy hh:mm)", "formula": "age_calculation"},
+      {"report_column": "Root cause", "source_column": "root cause", "formula": null},
+      {"report_column": "Resolution/Status", "source_column": "resolution", "formula": null},
+      {"report_column": "Workaround", "source_column": "workaround\nyes/no", "formula": "extract_yes_no"},
+      {"report_column": "Expected timeline for the fix", "source_column": null, "formula": "no_eta"},
+      {"report_column": "Impact Due to CR", "source_column": "cr number", "formula": "cr_impact"},
+      {"report_column": "CR", "source_column": "cr number", "formula": "cr_open_logic"},
+      {"report_column": "Remarks", "source_column": "root cause", "formula": "remarks_with_date"},
+      {"report_column": "Complaint/Customer Complaint", "source_column": "no of users impacted", "formula": null},
+      {"report_column": "No of SD/Interactions", "source_column": null, "formula": "na_value"},
+      {"report_column": "Pending With/Application Owner", "source_column": null, "formula": null},
+      {"report_column": "Resolver Group Name", "source_column": "resolver group", "formula": null},
+      {"report_column": "Reported by", "source_column": "reported by", "formula": null},
+      {"report_column": "Alarm received(Yes/No)", "source_column": "alert (yes/ no/ na) initial status", "formula": "alarm_yes_no"},
+      {"report_column": "Alarm received time", "source_column": "alert received time", "formula": "alarm_time_logic"},
+      {"report_column": "Acknowledge time by service owner", "source_column": "acknowledge time by service owner", "formula": "ack_time_logic"},
+      {"report_column": "HPSM Status", "source_column": null, "formula": null},
+      {"report_column": "Incident Bucket", "source_column": "category", "formula": null},
+      {"report_column": "Sheet bucket", "source_column": "apps/infra/network", "formula": "sheet_bucket_logic"},
+      {"report_column": "Age Bucket", "source_column": "hpsm open time  (mm/dd/yy hh:mm)", "formula": "age_bucket"}
+    ]
+  },
   "ageing_report": {
     "report_name": "Ageing Report",
+    "filter_type": "ageing",
+    "min_age_days": 3,
+    "date_field": "hpsm open time  (mm/dd/yy hh:mm)",
     "columns": [
-      {
-        "report_column": "ID",
-        "source_column": "Incident ID",
-        "formula": null
-      },
-      {
-        "report_column": "Description",
-        "source_column": "Title",
-        "formula": null
-      },
-      {
-        "report_column": "Priority",
-        "source_column": "Priority",
-        "formula": null
-      },
-      {
-        "report_column": "Team",
-        "source_column": "Team",
-        "formula": null
-      },
-      {
-        "report_column": "Created",
-        "source_column": "Created Date",
-        "formula": null
-      },
-      {
-        "report_column": "Age (Days)",
-        "source_column": "Created Date",
-        "formula": "age_calculation"
-      },
-      {
-        "report_column": "Status",
-        "source_column": "Status",
-        "formula": null
-      },
-      {
-        "report_column": "Category",
-        "source_column": "Category",
-        "formula": null
-      }
+      {"report_column": "TT", "source_column": "incident number", "formula": null},
+      {"report_column": "Start (date & time)", "source_column": "hpsm open time  (mm/dd/yy hh:mm)", "formula": null},
+      {"report_column": "Outage duration (HH:MM)", "source_column": null, "formula": "open_status"},
+      {"report_column": "Issue description", "source_column": "issue description", "formula": null},
+      {"report_column": "Application/Service/device", "source_column": "application", "formula": null},
+      {"report_column": "Service Affected", "source_column": "services affected", "formula": null},
+      {"report_column": "Priority", "source_column": "final priority", "formula": null},
+      {"report_column": "Ageing of TT (days)", "source_column": "hpsm open time  (mm/dd/yy hh:mm)", "formula": "age_calculation"},
+      {"report_column": "Root cause", "source_column": "root cause", "formula": null},
+      {"report_column": "Resolution/Status", "source_column": "resolution", "formula": null},
+      {"report_column": "Workaround", "source_column": "workaround\nyes/no", "formula": "extract_yes_no"},
+      {"report_column": "Expected timeline for the fix", "source_column": null, "formula": "no_eta"},
+      {"report_column": "Impact Due to CR", "source_column": "cr number", "formula": "cr_impact"},
+      {"report_column": "CR", "source_column": "cr number", "formula": "cr_open_logic"},
+      {"report_column": "Remarks", "source_column": "root cause", "formula": "remarks_with_date"},
+      {"report_column": "Complaint/Customer Complaint", "source_column": "no of users impacted", "formula": null},
+      {"report_column": "No of SD/Interactions", "source_column": null, "formula": "na_value"},
+      {"report_column": "Pending With/Application Owner", "source_column": null, "formula": null},
+      {"report_column": "Resolver Group Name", "source_column": "resolver group", "formula": null},
+      {"report_column": "Reported by", "source_column": "reported by", "formula": null},
+      {"report_column": "Alarm received(Yes/No)", "source_column": "alert (yes/ no/ na) initial status", "formula": "alarm_yes_no"},
+      {"report_column": "Alarm received time", "source_column": "alert received time", "formula": "alarm_time_logic"},
+      {"report_column": "Acknowledge time by service owner", "source_column": "acknowledge time by service owner", "formula": "ack_time_logic"},
+      {"report_column": "HPSM Status", "source_column": null, "formula": null},
+      {"report_column": "Incident Bucket", "source_column": "category", "formula": null},
+      {"report_column": "Sheet bucket", "source_column": "apps/infra/network", "formula": "sheet_bucket_logic"},
+      {"report_column": "Age Bucket", "source_column": "hpsm open time  (mm/dd/yy hh:mm)", "formula": "age_bucket"}
     ]
   }
 }
