@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 import json
 import os
 import logging
+import re
+from app.routes.upload import hpsm_storage
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +25,33 @@ class ReportGenerator:
     except Exception as e:
         logger.error(f"❌ Failed to load report metadata: {str(e)}")
         REPORT_METADATA = {}
-    
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # BUSINESS CR DETECTION
+    # Matches any of:
+    #   • "business cr"  (with optional spaces between the words)
+    #   • A CR-number reference such as CR-IT-8164, CR-1234, CR IT 8164, etc.
+    # ─────────────────────────────────────────────────────────────────────────
+    _BUSINESS_CR_PATTERN = re.compile(
+        r"business\s*cr"          # "Business CR", "BusinessCR", etc.
+        r"|"
+        r"\bcr-[a-z0-9]"          # CR-IT-8164, CR-1234, etc. (dash required)
+        r"|"
+        r"\bcr\s+\d",             # CR 8164, CR 1234 (space + digit, no false "CR referenced")
+        re.IGNORECASE
+    )
+
+    @classmethod
+    def is_business_cr_text(cls, text: Any) -> bool:
+        """Return True if *text* contains a Business CR reference."""
+        if not text or str(text).strip().lower() in ("", "none", "nan", "n/a", "na"):
+            return False
+        return bool(cls._BUSINESS_CR_PATTERN.search(str(text)))
+
     @staticmethod
     def normalize_column_name(column_name: str) -> str:
         """Normalize column name to lowercase for matching"""
-        return column_name.strip().lower()
+        return column_name.strip().lower().replace("_", " ").replace("\n", " ")
     
     @staticmethod
     def find_source_column(source_data: Dict, source_col_from_metadata: str) -> Any:
@@ -42,6 +66,18 @@ class ReportGenerator:
                 return value
         
         return None
+
+    @staticmethod
+    def is_incident_open(record: Dict, hpsm_lookup: Dict) -> bool:
+        """
+        Decide if incident is OPEN based on HPSM presence
+        """
+        incident_number = record.get("incident_number")
+        if not incident_number:
+            return False
+        
+        incident_number = str(incident_number).strip().upper().replace(" ", "")
+        return incident_number in hpsm_lookup
     
     @staticmethod
     def parse_datetime_to_date(datetime_str: str) -> Optional[datetime]:
@@ -70,16 +106,15 @@ class ReportGenerator:
         
         try:
             if formula == "age_calculation":
-                if source_value:
-                    try:
-                        created_date = ReportGenerator.parse_datetime_to_date(str(source_value))
-                        if created_date:
-                            age = (datetime.now() - created_date).days
-                            return age
-                    except:
-                        pass
+                open_time = ReportGenerator.find_source_column(
+                    record, "hpsm open time  (mm/dd/yy hh:mm)"
+                )
+                open_dt = ReportGenerator.parse_datetime_to_date(open_time)
+
+                if open_dt and selected_date:
+                    return (selected_date.date() - open_dt.date()).days
                 return None
-            
+               
             elif formula == "extract_yes_no":
                 if pd.notna(source_value) and source_value not in [None, '', 'nan']:
                     value_lower = str(source_value).lower()
@@ -166,7 +201,7 @@ class ReportGenerator:
                 return "Open"
             
             elif formula == "no_eta":
-                return "No ETA Provided Yet"
+                return "No ETR Provided Yet"
             
             elif formula == "na_value":
                 return "NA"
@@ -176,26 +211,53 @@ class ReportGenerator:
                     try:
                         created_date = ReportGenerator.parse_datetime_to_date(str(source_value))
                         if created_date:
-                            age = (datetime.now() - created_date).days
-                            if age <= 3:
-                                return "0-3 days"
-                            elif age <= 7:
-                                return "4-7 days"
-                            elif age <= 15:
-                                return "8-15 days"
+                            ref_date = selected_date if selected_date else datetime.now()
+                            age = (ref_date - created_date).days
+                            if age <= 5:
+                                return "0-5"
+                            elif age <= 30:
+                                return "6-30"
+                            elif age <= 100:
+                                return "30-100"
                             else:
-                                return "15+ days"
+                                return "100+ Days"
                     except:
                         pass
                 return None
             
+            elif formula == "sd_logic":
+                if source_value and str(source_value).strip():
+                    return str(source_value).strip()
+                return "NA"
+            
             elif formula == "remarks_with_date":
-                if selected_date and source_value:
-                    date_str = selected_date.strftime("%m/%d/%Y")
-                    return f"{date_str} - {source_value}"
-                elif selected_date:
-                    return selected_date.strftime("%m/%d/%Y")
-                return None
+                update_action = ReportGenerator.find_source_column(record, "update action")
+                root_cause = ReportGenerator.find_source_column(record, "root cause")
+
+                date_str = selected_date.strftime("%d/%m/%Y") if selected_date else ""
+
+                cleaned_text = None
+
+                # ---- CASE 1: Extract from Update Action ----
+                if update_action and "Pending Reason:" in str(update_action):
+                    text = str(update_action)
+                    text = text.split("Pending Reason:", 1)[1]
+                    text = re.sub(r"\(\d{2}/\d{2}/\d{2,4}.*?\)", "", text)
+                    text = re.sub(r"\d{2}/\d{2}/\d{2,4} \d{2}:\d{2}:\d{2}", "", text)
+                    text = re.sub(r"[A-Za-z/ ]+\([^)]+\):", "", text)
+                    text = re.sub(r"\s+", " ", text).strip()
+                    cleaned_text = text
+
+                elif root_cause and str(root_cause).strip().lower() not in ["", "nan", "none"]:
+                    cleaned_text = str(root_cause).strip()
+
+                if cleaned_text:
+                    return f"{date_str}: {cleaned_text}"
+                
+                return "NA"
+ 
+            elif formula == "resolved_value":
+                return "Resolved"
             
             elif formula == "sheet_bucket_logic":
                 # Sheet Bucket logic based on Service Affected and Apps/Infra/Network
@@ -229,6 +291,22 @@ class ReportGenerator:
                         elif "network" in ain_lower:
                             return "Open Network"
                 
+                return None
+            
+            elif formula == "ageing_incident_bucket":
+                # ─────────────────────────────────────────────────────────────────
+                # Incident Bucket for Ageing Report:
+                #   • Resolution mentions "business cr" OR a CR-number ref  → "Business CR"
+                #   • Otherwise return the category value as-is
+                # ─────────────────────────────────────────────────────────────────
+                resolution = ReportGenerator.find_source_column(record, "resolution")
+
+                if ReportGenerator.is_business_cr_text(resolution):
+                    return "Business CR"
+
+                if source_value and str(source_value).strip():
+                    return str(source_value).strip()
+
                 return None
             
             elif formula == "calculate_duration":
@@ -333,14 +411,96 @@ class ReportGenerator:
                         filtered.append(incident)
             
             elif filter_type == "ageing":
-                cutoff_date = selected_date - timedelta(days=3)
-                
-                if incident_date.date() <= cutoff_date.date():
-                    end_time = ReportGenerator.find_source_column(source_data, "hpsm end time  (mm/dd/yy hh:mm)")
-                    
-                    if not end_time or end_time == '' or pd.isna(end_time):
-                        filtered.append(incident)
-        
+                # ─────────────────────────────────────────────────────────────────
+                # AGEING REPORT FILTER — all 3 conditions must pass to include:
+                #
+                # CONDITION 1 — AGE:
+                #   Incident must have opened >= 3 days before target_date
+                #
+                # CONDITION 2 — OPEN as of target_date:
+                #   a) hpsm end time is blank, OR
+                #   b) hpsm end time > send_date
+                #
+                # CONDITION 3 — BUCKET:
+                #   category contains "it ops" or "network ops"  → include
+                #   OR resolution contains "business cr" / CR-number ref → include
+                #   anything else (Dev, PDI, etc)                → exclude
+                # ─────────────────────────────────────────────────────────────────
+
+                incident_id = incident.get('incident_id', 'unknown')
+
+                send_date   = selected_date
+                target_date = send_date - timedelta(days=2)
+                target_date = target_date.replace(hour=23, minute=59, second=59)
+
+                # ── CONDITION 1: Age check ────────────────────────────────────────
+                if incident_date.date() > target_date.date():
+                    logger.info(
+                        f"❌ EXCLUDE (too new) | ID={incident_id} | "
+                        f"opened={incident_date.date()} | target_date={target_date.date()}"
+                    )
+                    continue
+
+                # ── CONDITION 2: Open check ───────────────────────────────────────
+                end_time = ReportGenerator.find_source_column(source_data, "hpsm end time  (mm/dd/yy hh:mm)")
+                BLANK_VALUES = {'', 'none', 'nan', 'n/a', 'na', 'nat'}
+                end_time_str = str(end_time).strip().lower() if end_time is not None else ''
+
+                if end_time is None or end_time_str in BLANK_VALUES:
+                    is_open = True
+                    logger.info(f"✅ OPEN (blank end_time) | ID={incident_id}")
+                else:
+                    end_dt = ReportGenerator.parse_datetime_to_date(str(end_time))
+                    if end_dt and end_dt > send_date:
+                        is_open = True
+                        logger.info(
+                            f"✅ OPEN (end={end_time} > send={send_date.date()}) | ID={incident_id}"
+                        )
+                    else:
+                        is_open = False
+                        logger.info(
+                            f"❌ EXCLUDE (closed by send date) | ID={incident_id} | "
+                            f"end_time='{end_time}' | send_date={send_date.date()}"
+                        )
+
+                if not is_open:
+                    continue
+
+                # ── CONDITION 3: Bucket check ─────────────────────────────────────
+                category = ReportGenerator.find_source_column(source_data, "category")
+                category_str = str(category).strip().lower() if category else ""
+
+                # Look for Business CR reference in resolution
+                resolution_value = ReportGenerator.find_source_column(source_data, "resolution")
+                if not resolution_value or str(resolution_value).strip().lower() in ('none', 'nan', ''):
+                    for key in source_data.keys():
+                        if 'resolution' in str(key).strip().lower():
+                            val = source_data[key]
+                            if val and str(val).strip().lower() not in ('none', 'nan', ''):
+                                resolution_value = val
+                                break
+
+                # ✅ Use shared helper — catches "business cr" AND "CR-IT-xxxx" etc.
+                is_business_cr = ReportGenerator.is_business_cr_text(resolution_value)
+                is_allowed_category = any(
+                    kw in category_str for kw in ["it ops", "network ops"]
+                )
+
+                if is_business_cr:
+                    filtered.append(incident)
+                    logger.info(
+                        f"✅ INCLUDE (Business CR) | ID={incident_id} | "
+                        f"category='{category}' | resolution='{str(resolution_value)[:60]}'"
+                    )
+                elif is_allowed_category:
+                    filtered.append(incident)
+                    logger.info(f"✅ INCLUDE (Category) | ID={incident_id} | category='{category}'")
+                else:
+                    logger.info(
+                        f"❌ EXCLUDE (bucket not matched) | ID={incident_id} | "
+                        f"category='{category}' | resolution='{str(resolution_value)[:60]}'"
+                    )
+
         logger.info(f"📊 Filtered {len(filtered)} incidents for {filter_type} on {selected_date.date()}")
         return filtered
     
@@ -363,6 +523,27 @@ class ReportGenerator:
                 report_col = col_config['report_column']
                 source_col = col_config['source_column']
                 formula = col_config['formula']
+
+                if report_col == "Incident Bucket":
+                    mapped_row[report_col] = source_data.get("category")
+                    continue
+
+                if report_col == "Workaround":
+                    # Scan ALL keys for any workaround variant — handles any casing/spacing
+                    value = None
+                    for _k, _v in source_data.items():
+                        if "workaround" in str(_k).lower():
+                            if _v is not None and str(_v).strip() not in ("", "nan", "None"):
+                                value = _v
+                                break
+
+                    if value is None:
+                        mapped_row[report_col] = "NA"
+                    else:
+                        if formula:
+                            value = ReportGenerator.apply_formula(formula, value, source_data, selected_date)
+                        mapped_row[report_col] = str(value).strip() if value is not None else "NA"
+                    continue
                 
                 if source_col is None:
                     if formula:
@@ -374,8 +555,14 @@ class ReportGenerator:
                     
                     if formula:
                         value = ReportGenerator.apply_formula(formula, value, source_data, selected_date)
+
+                    if report_col.lower() in ["no of sd/interactions", "no of sd interactions"]:
+                        if not value or str(value).strip().lower() in ["", "nan", "none"]:
+                            value = "NA"
                     
                     mapped_row[report_col] = value
+
+                print("COLUMN NAME:", report_col)
             
             mapped_records.append(mapped_row)
         
@@ -387,13 +574,33 @@ class ReportGenerator:
         return df
     
     @staticmethod
+    def create_pivot_dataframe(df_open: pd.DataFrame) -> pd.DataFrame:
+        pivot = pd.pivot_table(
+            df_open,
+            index="Incident Bucket",
+            columns="Age Bucket",
+            values="TT",
+            aggfunc="count",
+            fill_value=0
+        )
+        column_order = ["0-5", "6-30", "30-100", "100+ Days"]
+        pivot = pivot.reindex(columns=column_order, fill_value=0)
+
+        pivot["Grand Total"] = pivot.sum(axis=1)
+
+        total_row = pivot.sum()
+        total_row.name = "Grand Total"
+        pivot = pd.concat([pivot, total_row.to_frame().T])
+
+        return pivot
+
+    @staticmethod
     def create_styled_workbook(df: pd.DataFrame, sheet_name: str) -> Workbook:
         """Create a styled Excel sheet with Ericsson Hilda font"""
         wb = Workbook()
         ws = wb.active
         ws.title = sheet_name[:31]
         
-        # Define styles with Ericsson Hilda font, size 9
         header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
         header_font = Font(name="Ericsson Hilda", bold=True, color="FFFFFF", size=9)
         data_font = Font(name="Ericsson Hilda", size=9)
@@ -422,7 +629,6 @@ class ReportGenerator:
                 cell.border = border
                 cell.alignment = Alignment(horizontal='left', vertical='center')
                 
-                # Highlight missing data (yellow) - but not for "NA" values
                 if value is None or (pd.isna(value) and str(value) != 'NA') or value == '':
                     if str(value).upper() != 'NA':
                         cell.fill = missing_fill
@@ -445,7 +651,7 @@ class ReportGenerator:
         logger.info(f"✅ Created styled sheet: {sheet_name}")
         
         return wb
-    
+
     @staticmethod
     async def generate_daily_report(incidents: List[Dict], selected_date: datetime) -> BytesIO:
         """Generate IT Daily Report with 3 sheets"""
@@ -453,29 +659,161 @@ class ReportGenerator:
             raise ValueError("No incidents to generate report")
         
         target_date = selected_date - timedelta(days=1)
+
+        # 🔹 Build HPSM lookup
+        hpsm_lookup = {}
+
+        for row in hpsm_storage:
+            incident_no = row.get("incident_number") or row.get("incidentno")
+
+            if incident_no:
+                key = str(incident_no).strip().upper().replace(" ", "")
+
+                normalized_row = {
+                    ReportGenerator.normalize_column_name(k): v
+                    for k, v in row.items()
+                }
+
+                hpsm_lookup[key] = normalized_row
         
         logger.info(f"📊 Generating IT Daily Report for {target_date.date()}")
         
-        closed_config = ReportGenerator.REPORT_METADATA["it_daily_closed"]
-        closed_incidents = ReportGenerator.filter_incidents_by_date(
-            incidents, 
-            target_date, 
-            closed_config['filter_type'],
-            closed_config['date_field']
-        )
+        closed_incidents = []
+
+        for inc in incidents:
+            data = inc["data"]
+
+            is_open = ReportGenerator.is_incident_open(data, hpsm_lookup)
+
+            if is_open:
+                continue
+
+            end_time = ReportGenerator.find_source_column(
+                data, 
+                "hpsm end time  (mm/dd/yy hh:mm)"
+            )
+
+            end_dt = ReportGenerator.parse_datetime_to_date(end_time)
+
+            if end_dt and end_dt.date() == target_date.date():
+                closed_incidents.append(inc)
         
-        open_config = ReportGenerator.REPORT_METADATA["it_daily_open"]
-        open_incidents = ReportGenerator.filter_incidents_by_date(
-            incidents,
-            target_date,
-            open_config['filter_type'],
-            open_config['date_field']
-        )
-        
+        count_total = 0
+        count_match = 0
+        count_priority_found = 0
+        count_after_priority = 0
+
+        open_incidents = []
+
+        for inc in incidents:
+            data = inc["data"]
+
+            incident_number = data.get("incident_number")
+            if not incident_number:
+                continue
+
+            incident_number = str(incident_number).strip().upper().replace(" ", "")
+
+            if incident_number not in hpsm_lookup:
+                continue
+
+            open_time = ReportGenerator.find_source_column(
+                data, "hpsm open time  (mm/dd/yy hh:mm)"
+            )
+
+            open_dt = ReportGenerator.parse_datetime_to_date(open_time)
+
+            if not open_dt:
+                continue
+
+            if open_dt.date() > target_date.date():
+                continue
+
+            hpsm_data = hpsm_lookup.get(incident_number, {})
+            priority = hpsm_data.get("priority")
+
+            try:
+                if int(priority) not in [1, 2, 3]:
+                    continue
+            except:
+                continue
+
+            open_incidents.append(inc)
+
+        print("TOTAL:", count_total)
+        print("MATCHED:", count_match)
+        print("PRIORITY FOUND:", count_priority_found)
+        print("AFTER PRIORITY:", count_after_priority)
+
+        # 🔹 Enrich incidents with HPSM data
+        def enrich_with_hpsm(incident_list):
+            enriched = []
+
+            for inc in incident_list:
+                data = inc["data"].copy()
+
+                incident_number = data.get("incident_number") or data.get("incident number")
+
+                if incident_number:
+                    key = str(incident_number).strip().upper().replace(" ", "")
+
+                    # Preserve workaround from Handled sheet before HPSM overwrites
+                    handled_workaround = None
+                    for _k, _v in data.items():
+                        if "workaround" in str(_k).lower():
+                            if _v is not None and str(_v).strip() not in ("", "nan", "None"):
+                                handled_workaround = _v
+                                break
+
+                    if key in hpsm_lookup:
+                        hpsm_data = hpsm_lookup[key]
+
+                        for k, v in hpsm_data.items():
+                            norm_k = str(k).strip().lower()
+
+                            if norm_k in ["category", "workaround", "workaround yes/no"]:
+                                continue
+
+                            data[norm_k] = v
+                            
+                    if handled_workaround and str(handled_workaround).strip() != "":
+                        data["Workaround Yes/No"] = handled_workaround
+
+                    resolution = ReportGenerator.find_source_column(data, "resolution")
+
+                    original_category = (
+                        data.get("category") or
+                        data.get("Category")
+                    )
+
+                    # ✅ Use shared helper — catches "business cr" AND "CR-IT-xxxx" etc.
+                    if ReportGenerator.is_business_cr_text(resolution):
+                        data["category"] = "Business CR"
+                    else:
+                        data["category"] = original_category
+
+                    data["Workaround Yes/No"] = (
+                        data.get("Workaround Yes/No") or
+                        data.get("workaround yes/no")
+                    )
+
+                    if handled_workaround:
+                        data["workaround"] = handled_workaround
+
+                new_inc = inc.copy()
+                new_inc["data"] = data
+                enriched.append(new_inc)
+
+            return enriched
+
+        # 🔥 APPLY ENRICHMENT
+        closed_incidents = enrich_with_hpsm(closed_incidents)
+        open_incidents = enrich_with_hpsm(open_incidents)
+
         df_closed = ReportGenerator.map_data_to_report(closed_incidents, "it_daily_closed", target_date)
         wb = ReportGenerator.create_styled_workbook(df_closed, "IT Daily Closed")
         
-        df_open = ReportGenerator.map_data_to_report(open_incidents, "it_daily_open", target_date)
+        df_open = ReportGenerator.map_data_to_report(open_incidents, "it_daily_open", selected_date)
         ws_open = wb.create_sheet("IT Daily Open Raw")
         
         header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
@@ -503,7 +841,6 @@ class ReportGenerator:
                 cell.border = border
                 cell.alignment = Alignment(horizontal='left', vertical='center')
                 
-                # Highlight missing data but not "NA" values
                 if value is None or (pd.isna(value) and str(value) != 'NA') or value == '':
                     if str(value).upper() != 'NA':
                         cell.fill = missing_fill
@@ -522,10 +859,87 @@ class ReportGenerator:
         
         ws_open.freeze_panes = 'A2'
         
+        pivot_df = ReportGenerator.create_pivot_dataframe(df_open)
+
         ws_pivot = wb.create_sheet("Pivot Table")
-        pivot_cell = ws_pivot.cell(row=1, column=1, value="Pivot table will be added here")
-        pivot_cell.font = data_font
+
+        header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
+        header_font = Font(name="Ericsson Hilda", bold=True, color="FFFFFF", size=9)
+        total_fill = PatternFill(start_color="FFFF00", end_color="FFFF00", fill_type="solid")
+        total_font = Font(name="Ericsson Hilda", bold=True, size=9)
+        data_font = Font(name="Ericsson Hilda", size=9)
+        border = Border(
+            left=Side(style='thin'),
+            right=Side(style='thin'),
+            top=Side(style='thin'),
+            bottom=Side(style='thin')
+        )
+
+        headers = ["Incident Category"] + list(pivot_df.columns)
+        for c_idx, col in enumerate(headers, 1):
+            cell = ws_pivot.cell(row=1, column=c_idx, value=col)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.border = border
+            cell.alignment = Alignment(horizontal='center', vertical='center')
+
+        pivot_reset = pivot_df.reset_index()
+
+        for r_idx, row in enumerate(pivot_reset.values, 2):
+            for c_idx, val in enumerate(row, 1):
+                cell = ws_pivot.cell(row=r_idx, column=c_idx, value=val)
+                cell.font = data_font
+                cell.border = border
+                cell.alignment = Alignment(horizontal='center', vertical='center')
+
+                if str(row[0]).strip().lower() == "grand total":
+                    cell.fill = total_fill
+                    cell.font = total_font
+
+                if headers[c_idx - 1] == "Grand Total":
+                    cell.fill = total_fill
+                    cell.font = total_font
+
+        for col in ws_pivot.columns:
+            max_len = max(len(str(cell.value)) if cell.value else 0 for cell in col)
+            ws_pivot.column_dimensions[col[0].column_letter].width = min(max_len + 2, 40)
         
+        ws_pivot.freeze_panes = "A2"
+
+        from openpyxl.chart import BarChart, Reference
+
+        chart = BarChart()
+        chart.grouping = "stacked"
+        chart.type = "col"
+        chart.overlap = 100
+        chart.title = "Incident Category"
+        chart.y_axis.title = "Count"
+        chart.x_axis.title = "Category"
+
+        data = Reference(
+            ws_pivot,
+            min_col=2,
+            max_col=5,
+            min_row=1,
+            max_row=len(pivot_df) + 1
+        )
+
+        categories = Reference(
+            ws_pivot,
+            min_col=1,
+            min_row=2,
+            max_row=len(pivot_df) + 1
+        )
+
+        chart.add_data(data, titles_from_data=True)
+        chart.set_categories(categories)
+
+        chart.height = 12
+        chart.width = 20
+
+        chart_start_row = len(pivot_df) + 4
+        ws_pivot.add_chart(chart, f"A{chart_start_row}")
+
         output = BytesIO()
         wb.save(output)
         output.seek(0)
@@ -536,11 +950,17 @@ class ReportGenerator:
 
     @staticmethod
     async def generate_ageing_report(incidents: List[Dict], selected_date: datetime) -> BytesIO:
-        """Generate Ageing Report with 2 sheets"""
+        """Generate Ageing Report.
+        User enters report SEND date (e.g. 16th April).
+        Data cutoff = send_date - 2 days (e.g. 14th April 23:59).
+        Open incidents >= 3 days old as of cutoff are included.
+        """
         if not incidents:
             raise ValueError("No incidents to generate report")
         
-        logger.info(f"📊 Generating Ageing Report for incidents >= 3 days old as of {selected_date.date()}")
+        target_date = (selected_date - timedelta(days=2)).replace(hour=23, minute=59, second=59)
+        
+        logger.info(f"📊 Ageing Report | Send date: {selected_date.date()} | Data as of: {target_date}")
         
         ageing_config = ReportGenerator.REPORT_METADATA["ageing_report"]
         ageing_incidents = ReportGenerator.filter_incidents_by_date(
@@ -550,7 +970,7 @@ class ReportGenerator:
             ageing_config['date_field']
         )
         
-        df_ageing = ReportGenerator.map_data_to_report(ageing_incidents, "ageing_report", selected_date)
+        df_ageing = ReportGenerator.map_data_to_report(ageing_incidents, "ageing_report", target_date)
         
         if 'Ageing of TT (days)' in df_ageing.columns:
             df_ageing = df_ageing.sort_values('Ageing of TT (days)', ascending=False, na_position='last')
