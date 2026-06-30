@@ -1294,3 +1294,4 @@ class ReportGenerator:
         logger.info(f"✅ Ageing Report generated with {len(df_ageing)} ageing incidents")
 
         return output
+    
